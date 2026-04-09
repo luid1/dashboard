@@ -1,0 +1,79 @@
+{
+  "entities": {
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Financial transaction record",
+      "type": "object",
+      "properties": {
+        "category": { "type": "string", "enum": ["entrada", "saida-fixa", "funcionario", "variavel", "mesada"] },
+        "description": { "type": "string" },
+        "amount": { "type": "number" },
+        "date": { "type": "string", "format": "date" },
+        "dateEnd": { "type": "string", "format": "date" },
+        "isRecorrente": { "type": "boolean" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["category", "description", "amount", "date", "createdBy", "createdAt"]
+    },
+    "Task": {
+      "title": "Task",
+      "description": "Family task with reward",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "reward": { "type": "number" },
+        "status": { "type": "string", "enum": ["Pendente", "Concluído"] },
+        "assignee": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["title", "reward", "status", "assignee", "createdBy", "createdAt"]
+    },
+    "Goal": {
+      "title": "Goal",
+      "description": "Family financial goal",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "current": { "type": "number" },
+        "target": { "type": "number" },
+        "color": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["title", "current", "target", "color", "createdBy", "createdAt"]
+    },
+    "User": {
+      "title": "User",
+      "description": "Family member profile",
+      "type": "object",
+      "properties": {
+        "display": { "type": "string" },
+        "role": { "type": "string", "enum": ["Administrador", "Usuário", "Pai", "Filho"] },
+        "avatarKey": { "type": "string" },
+        "email": { "type": "string", "format": "email" },
+        "lastLogin": { "type": "number" }
+      },
+      "required": ["display", "role", "avatarKey", "email"]
+    }
+  },
+  "firestore": {
+    "/transactions/{transactionId}": {
+      "schema": "Transaction",
+      "description": "Collection of financial transactions"
+    },
+    "/tasks/{taskId}": {
+      "schema": "Task",
+      "description": "Collection of family tasks"
+    },
+    "/goals/{goalId}": {
+      "schema": "Goal",
+      "description": "Collection of family goals"
+    },
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "Collection of user profiles"
+    }
+  }
+}

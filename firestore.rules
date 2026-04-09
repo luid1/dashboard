@@ -1,0 +1,124 @@
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: users
+// Fields:
+//   - display: string (required)
+//   - role: string (required, enum: ['Administrador', 'Usuário', 'Pai', 'Filho'])
+//   - avatarKey: string (required)
+//   - email: string (required, email)
+//   - lastLogin: number (optional)
+//
+// Collection: transactions
+// Fields:
+//   - category: string (required, enum: ['entrada', 'saida-fixa', 'funcionario', 'variavel', 'mesada'])
+//   - description: string (required, size < 200)
+//   - amount: number (required, positive)
+//   - date: string (required, ISO 8601)
+//   - dateEnd: string (optional, ISO 8601)
+//   - isRecorrente: bool (required)
+//   - createdBy: string (required, UID)
+//   - createdAt: number (required)
+//
+// Collection: tasks
+// Fields:
+//   - title: string (required, size < 100)
+//   - reward: number (required, positive)
+//   - status: string (required, enum: ['Pendente', 'Concluído'])
+//   - assignee: string (required)
+//   - createdBy: string (required, UID)
+//   - createdAt: number (required)
+//
+// Collection: goals
+// Fields:
+//   - title: string (required, size < 100)
+//   - current: number (required)
+//   - target: number (required, positive)
+//   - color: string (required)
+//   - createdBy: string (required, UID)
+//   - createdAt: number (required)
+//
+// ===============================================================
+
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() &&
+        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'Administrador' ||
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'Pai' ||
+         (request.auth.token.email == "luidoliver399@gmail.com" && request.auth.token.email_verified == true));
+    }
+
+    function isParent() {
+      return isAuthenticated() && 
+        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'Pai' || isAdmin());
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidDateString(dateStr) {
+      return dateStr is string && dateStr.matches("^\\d{4}-\\d{2}-\\d{2}.*");
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isOwner(userId) && 
+                      hasOnlyAllowedFields(['display', 'role', 'avatarKey', 'email', 'lastLogin']) &&
+                      request.resource.data.role in ['Administrador', 'Usuário', 'Pai', 'Filho'] &&
+                      isValidEmail(request.resource.data.email);
+      allow update: if isAuthenticated() && (isOwner(userId) || isAdmin()) &&
+                      hasOnlyAllowedFields(['display', 'role', 'avatarKey', 'email', 'lastLogin']) &&
+                      (isOwner(userId) ? request.resource.data.role == resource.data.role : true);
+    }
+
+    match /transactions/{txId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && 
+                      hasOnlyAllowedFields(['category', 'description', 'amount', 'date', 'dateEnd', 'isRecorrente', 'createdBy', 'createdAt']) &&
+                      request.resource.data.amount is number && request.resource.data.amount >= 0 &&
+                      request.resource.data.description.size() < 200 &&
+                      request.resource.data.createdBy == request.auth.uid;
+      allow update, delete: if isAuthenticated() && (resource.data.createdBy == request.auth.uid || isAdmin());
+    }
+
+    match /tasks/{taskId} {
+      allow read: if isAuthenticated();
+      allow create, update, delete: if isParent();
+    }
+
+    match /goals/{goalId} {
+      allow read: if isAuthenticated();
+      allow create, update, delete: if isParent();
+    }
+
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
