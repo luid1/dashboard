@@ -12,30 +12,12 @@
 //
 // Collection: transactions
 // Fields:
-//   - category: string (required, enum: ['entrada', 'saida-fixa', 'funcionario', 'variavel', 'mesada'])
+//   - category: string (required, enum: ['entrada', 'saida-fixa', 'variavel'])
 //   - description: string (required, size < 200)
 //   - amount: number (required, positive)
 //   - date: string (required, ISO 8601)
 //   - dateEnd: string (optional, ISO 8601)
 //   - isRecorrente: bool (required)
-//   - createdBy: string (required, UID)
-//   - createdAt: number (required)
-//
-// Collection: tasks
-// Fields:
-//   - title: string (required, size < 100)
-//   - reward: number (required, positive)
-//   - status: string (required, enum: ['Pendente', 'Concluído'])
-//   - assignee: string (required)
-//   - createdBy: string (required, UID)
-//   - createdAt: number (required)
-//
-// Collection: goals
-// Fields:
-//   - title: string (required, size < 100)
-//   - current: number (required)
-//   - target: number (required, positive)
-//   - color: string (required)
 //   - createdBy: string (required, UID)
 //   - createdAt: number (required)
 //
@@ -100,20 +82,11 @@ service cloud.firestore {
       allow read: if isAuthenticated();
       allow create: if isAuthenticated() && 
                       hasOnlyAllowedFields(['category', 'description', 'amount', 'date', 'dateEnd', 'isRecorrente', 'createdBy', 'createdAt']) &&
+                      request.resource.data.category in ['entrada', 'saida-fixa', 'variavel'] &&
                       request.resource.data.amount is number && request.resource.data.amount >= 0 &&
                       request.resource.data.description.size() < 200 &&
                       request.resource.data.createdBy == request.auth.uid;
       allow update, delete: if isAuthenticated() && (resource.data.createdBy == request.auth.uid || isAdmin());
-    }
-
-    match /tasks/{taskId} {
-      allow read: if isAuthenticated();
-      allow create, update, delete: if isParent();
-    }
-
-    match /goals/{goalId} {
-      allow read: if isAuthenticated();
-      allow create, update, delete: if isParent();
     }
 
     // Default deny

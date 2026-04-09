@@ -3,580 +3,749 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { motion, AnimatePresence } from "motion/react";
+import React, { useState, useEffect, useMemo } from 'react';
 import { 
-  Eye, 
-  ShieldCheck, 
-  Award, 
-  Wrench, 
-  Instagram, 
-  Facebook, 
-  MapPin, 
-  Clock, 
-  Phone, 
-  ChevronRight, 
-  Star,
-  Menu,
-  X,
-  MessageCircle
-} from "lucide-react";
-import { useState, useEffect } from "react";
+  LayoutDashboard, 
+  PlusCircle, 
+  Calendar as CalendarIcon, 
+  CheckSquare, 
+  BarChart3, 
+  Users, 
+  User, 
+  LogOut, 
+  Menu, 
+  X, 
+  ChevronLeft, 
+  ChevronRight,
+  TrendingUp,
+  TrendingDown,
+  Wallet,
+  ShieldCheck,
+  Trash2,
+  Edit2,
+  Download,
+  AlertTriangle
+} from 'lucide-react';
+import { motion, AnimatePresence } from 'motion/react';
+import { cn } from './lib/utils';
+import { db, auth } from './firebase';
+import { 
+  collection, 
+  addDoc, 
+  deleteDoc, 
+  doc, 
+  onSnapshot, 
+  query, 
+  orderBy, 
+  setDoc,
+  getDocFromServer,
+  updateDoc
+} from 'firebase/firestore';
+import { signInAnonymously, onAuthStateChanged, signOut } from 'firebase/auth';
+
+// --- Error Handling ---
+enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId: string | undefined;
+    email: string | null | undefined;
+    emailVerified: boolean | undefined;
+    isAnonymous: boolean | undefined;
+  }
+}
+
+function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+    },
+    operationType,
+    path
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+class ErrorBoundary extends React.Component<any, any> {
+  constructor(props: any) {
+    super(props);
+    // @ts-ignore
+    this.state = { hasError: false, error: null };
+  }
+
+  static getDerivedStateFromError(error: any) {
+    return { hasError: true, error };
+  }
+
+  render() {
+    // @ts-ignore
+    if (this.state.hasError) {
+      let message = "Ocorreu um erro inesperado.";
+      try {
+        // @ts-ignore
+        const parsed = JSON.parse((this.state.error as any).message);
+        if (parsed.error.includes("insufficient permissions")) {
+          message = "Você não tem permissão para realizar esta ação.";
+        }
+      } catch (e) {}
+
+      return (
+        <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+          <div className="bg-white p-8 rounded-3xl shadow-xl max-w-md w-full text-center">
+            <AlertTriangle className="text-rose-500 w-16 h-16 mx-auto mb-4" />
+            <h2 className="text-2xl font-bold text-slate-900 mb-2">Ops! Algo deu errado</h2>
+            <p className="text-slate-600 mb-6">{message}</p>
+            <button 
+              onClick={() => window.location.reload()}
+              className="bg-blue-600 text-white px-6 py-3 rounded-xl font-bold shadow-lg hover:bg-blue-700 transition-all"
+            >
+              Recarregar Aplicativo
+            </button>
+          </div>
+        </div>
+      );
+    }
+    // @ts-ignore
+    return this.props.children;
+  }
+}
+
+// --- Types ---
+type Category = 'entrada' | 'saida-fixa' | 'variavel';
+
+interface Transaction {
+  id: string;
+  category: Category;
+  description: string;
+  amount: number;
+  date: string;
+  dateEnd?: string | null;
+  isRecorrente: boolean;
+  createdBy: string;
+  createdAt: number;
+}
+
+interface UserProfile {
+  id: string;
+  display: string;
+  role: 'Administrador' | 'Usuário' | 'Pai' | 'Filho';
+  avatarKey: string;
+  pass: string;
+}
+
+// --- Constants ---
+const USERS: Record<string, UserProfile> = {
+  admin: { id: 'admin', display: 'Admin', role: 'Administrador', avatarKey: 'admin', pass: 'nova' },
+  israel: { id: 'israel', display: 'Israel', role: 'Pai', avatarKey: 'israel', pass: 'pai' },
+  ana: { id: 'ana', display: 'Ana Karolina', role: 'Usuário', avatarKey: 'ana', pass: 'ana@' },
+};
+
+const CAT_CFG: Record<Category, { label: string; color: string; icon: any }> = {
+  entrada: { label: 'Entrada', color: 'text-emerald-600 bg-emerald-50', icon: TrendingUp },
+  'saida-fixa': { label: 'Saída Fixa', color: 'text-rose-600 bg-rose-50', icon: TrendingDown },
+  variavel: { label: 'Variável', color: 'text-purple-600 bg-purple-50', icon: LayoutDashboard },
+};
+
+const MONTHS = [
+  'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+  'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'
+];
 
 // --- Components ---
 
-const Navbar = () => {
-  const [isScrolled, setIsScrolled] = useState(false);
-  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-
-  useEffect(() => {
-    const handleScroll = () => {
-      setIsScrolled(window.scrollY > 50);
-    };
-    window.addEventListener("scroll", handleScroll);
-    return () => window.removeEventListener("scroll", handleScroll);
-  }, []);
-
-  const navLinks = [
-    { name: "Coleções", href: "#colecoes" },
-    { name: "Diferenciais", href: "#diferenciais" },
-    { name: "Lentes", href: "#lentes" },
-    { name: "Depoimentos", href: "#depoimentos" },
-  ];
-
-  return (
-    <nav 
-      className={`fixed top-0 left-0 w-full z-50 transition-all duration-500 ${
-        isScrolled ? "bg-matte-black/90 backdrop-blur-md py-4 border-b border-gold/20" : "bg-transparent py-8"
-      }`}
-    >
-      <div className="container mx-auto px-6 flex justify-between items-center">
-        <a href="#" className="text-2xl font-serif font-bold tracking-widest text-gold">
-          VISIONNAIRE
-        </a>
-
-        {/* Desktop Nav */}
-        <div className="hidden md:flex items-center space-x-8">
-          {navLinks.map((link) => (
-            <a 
-              key={link.name} 
-              href={link.href} 
-              className="text-xs uppercase tracking-widest hover:text-gold transition-colors"
-            >
-              {link.name}
-            </a>
-          ))}
-          <a 
-            href="#agendar" 
-            className="bg-gold text-matte-black px-6 py-2 text-xs font-bold uppercase tracking-widest hover:bg-gold-light transition-all"
-          >
-            Agendar Exame
-          </a>
-        </div>
-
-        {/* Mobile Toggle */}
-        <button 
-          className="md:hidden text-gold"
-          onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-        >
-          {isMobileMenuOpen ? <X size={28} /> : <Menu size={28} />}
-        </button>
-      </div>
-
-      {/* Mobile Menu */}
-      <AnimatePresence>
-        {isMobileMenuOpen && (
-          <motion.div 
-            initial={{ opacity: 0, y: -20 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -20 }}
-            className="absolute top-full left-0 w-full bg-matte-black border-b border-gold/20 py-8 md:hidden"
-          >
-            <div className="flex flex-col items-center space-y-6">
-              {navLinks.map((link) => (
-                <a 
-                  key={link.name} 
-                  href={link.href} 
-                  className="text-sm uppercase tracking-widest"
-                  onClick={() => setIsMobileMenuOpen(false)}
-                >
-                  {link.name}
-                </a>
-              ))}
-              <a 
-                href="#agendar" 
-                className="bg-gold text-matte-black px-8 py-3 text-xs font-bold uppercase tracking-widest"
-                onClick={() => setIsMobileMenuOpen(false)}
-              >
-                Agendar Exame
-              </a>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </nav>
-  );
-};
-
-const Hero = () => {
-  return (
-    <section className="relative h-screen flex items-center overflow-hidden">
-      {/* Background Image with Overlay */}
-      <div className="absolute inset-0 z-0">
-        <img 
-          src="https://images.unsplash.com/photo-1511499767150-a48a237f0083?auto=format&fit=crop&q=80&w=2000" 
-          alt="Luxury Eyewear" 
-          className="w-full h-full object-cover opacity-40"
-          referrerPolicy="no-referrer"
-        />
-        <div className="absolute inset-0 bg-gradient-to-r from-matte-black via-matte-black/60 to-transparent"></div>
-      </div>
-
-      <div className="container mx-auto px-6 relative z-10">
-        <div className="max-w-3xl">
-          <motion.span 
-            initial={{ opacity: 0, x: -20 }}
-            animate={{ opacity: 1, x: 0 }}
-            transition={{ duration: 0.8 }}
-            className="text-gold uppercase tracking-[0.3em] text-xs font-bold mb-4 block"
-          >
-            Estilo & Precisão
-          </motion.span>
-          <motion.h1 
-            initial={{ opacity: 0, y: 30 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.8, delay: 0.2 }}
-            className="text-5xl md:text-8xl font-serif leading-[1.1] mb-8 text-balance"
-          >
-            Sua visão merece o <span className="italic text-gold">melhor ângulo</span>
-          </motion.h1>
-          <motion.p 
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.8, delay: 0.4 }}
-            className="text-lg md:text-xl text-off-white/70 mb-10 max-w-xl font-light leading-relaxed"
-          >
-            Descubra a fusão perfeita entre tecnologia oftalmológica de ponta e o design das marcas mais exclusivas do mundo.
-          </motion.p>
-          <motion.div 
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.8, delay: 0.6 }}
-            className="flex flex-col sm:flex-row gap-4"
-          >
-            <a 
-              href="#agendar" 
-              className="bg-gold text-matte-black px-10 py-5 text-sm font-bold uppercase tracking-widest hover:bg-gold-light transition-all text-center"
-            >
-              Agendar Exame Grátis
-            </a>
-            <a 
-              href="#colecoes" 
-              className="border border-off-white/30 px-10 py-5 text-sm font-bold uppercase tracking-widest hover:bg-off-white hover:text-matte-black transition-all text-center"
-            >
-              Ver Coleções
-            </a>
-          </motion.div>
-        </div>
-      </div>
-
-      {/* Vertical Rail Text */}
-      <div className="hidden lg:block absolute right-12 bottom-24 vertical-text text-[10px] uppercase tracking-[0.5em] text-gold/50 font-bold">
-        Luxury Eyewear Experience • Since 2024
-      </div>
-    </section>
-  );
-};
-
-const Differentials = () => {
-  const items = [
-    {
-      icon: <Award className="text-gold" size={32} />,
-      title: "Marcas Exclusivas",
-      desc: "Curadoria das melhores grifes internacionais e nacionais."
-    },
-    {
-      icon: <Eye className="text-gold" size={32} />,
-      title: "Laboratório Próprio",
-      desc: "Precisão absoluta e entrega ágil para suas lentes."
-    },
-    {
-      icon: <ShieldCheck className="text-gold" size={32} />,
-      title: "Garantia de Adaptação",
-      desc: "Seu conforto visual é nossa prioridade absoluta."
-    },
-    {
-      icon: <Wrench className="text-gold" size={32} />,
-      title: "Manutenção Vitalícia",
-      desc: "Ajustes e limpeza ultrassônica gratuita para sempre."
-    }
-  ];
-
-  return (
-    <section id="diferenciais" className="py-24 bg-matte-black border-y border-gold/10">
-      <div className="container mx-auto px-6">
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-12">
-          {items.map((item, idx) => (
-            <motion.div 
-              key={idx}
-              initial={{ opacity: 0, y: 20 }}
-              whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true }}
-              transition={{ delay: idx * 0.1 }}
-              className="flex flex-col items-center text-center group"
-            >
-              <div className="mb-6 p-4 rounded-full border border-gold/20 group-hover:border-gold/50 transition-colors">
-                {item.icon}
-              </div>
-              <h3 className="text-xl font-serif mb-3">{item.title}</h3>
-              <p className="text-sm text-off-white/60 leading-relaxed">{item.desc}</p>
-            </motion.div>
-          ))}
-        </div>
-      </div>
-    </section>
-  );
-};
-
-const Collections = () => {
-  const categories = [
-    {
-      title: "Grau",
-      subtitle: "Elegância Diária",
-      img: "https://images.unsplash.com/photo-1574258495973-f010dfbb5371?auto=format&fit=crop&q=80&w=800",
-      size: "lg"
-    },
-    {
-      title: "Solar",
-      subtitle: "Proteção Premium",
-      img: "https://images.unsplash.com/photo-1572635196237-14b3f281503f?auto=format&fit=crop&q=80&w=800",
-      size: "sm"
-    },
-    {
-      title: "Infantil",
-      subtitle: "Conforto & Cor",
-      img: "https://images.unsplash.com/photo-1591076482161-42ce6da69f67?auto=format&fit=crop&q=80&w=800",
-      size: "sm"
-    },
-    {
-      title: "Esportivo",
-      subtitle: "Alta Performance",
-      img: "https://images.unsplash.com/photo-1511499767150-a48a237f0083?auto=format&fit=crop&q=80&w=800",
-      size: "md"
-    }
-  ];
-
-  return (
-    <section id="colecoes" className="py-24 bg-off-white text-matte-black">
-      <div className="container mx-auto px-6">
-        <div className="flex flex-col md:flex-row justify-between items-end mb-16 gap-8">
-          <div className="max-w-2xl">
-            <span className="text-gold uppercase tracking-widest text-xs font-bold mb-4 block">Nossas Vitrines</span>
-            <h2 className="text-4xl md:text-6xl font-serif">Coleções que definem <span className="italic">personalidade</span></h2>
-          </div>
-          <a href="#" className="group flex items-center gap-2 text-xs font-bold uppercase tracking-widest border-b border-matte-black pb-1">
-            Explorar Tudo <ChevronRight size={16} className="group-hover:translate-x-1 transition-transform" />
-          </a>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
-          {categories.map((cat, idx) => (
-            <motion.div 
-              key={idx}
-              initial={{ opacity: 0, scale: 0.95 }}
-              whileInView={{ opacity: 1, scale: 1 }}
-              viewport={{ once: true }}
-              className={`relative overflow-hidden group cursor-pointer ${
-                cat.size === "lg" ? "md:col-span-7 h-[500px]" : 
-                cat.size === "md" ? "md:col-span-5 h-[500px]" : 
-                "md:col-span-6 h-[400px]"
-              }`}
-            >
-              <img 
-                src={cat.img} 
-                alt={cat.title} 
-                className="w-full h-full object-cover transition-transform duration-1000 group-hover:scale-110"
-                referrerPolicy="no-referrer"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-matte-black/80 via-transparent to-transparent opacity-60 group-hover:opacity-80 transition-opacity"></div>
-              <div className="absolute bottom-8 left-8 text-off-white">
-                <span className="text-[10px] uppercase tracking-[0.3em] font-bold text-gold mb-2 block">{cat.subtitle}</span>
-                <h3 className="text-3xl font-serif">{cat.title}</h3>
-              </div>
-            </motion.div>
-          ))}
-        </div>
-      </div>
-    </section>
-  );
-};
-
-const LensSimulator = () => {
-  const [activeLens, setActiveLens] = useState(0);
-  
-  const lenses = [
-    {
-      name: "Comum",
-      desc: "Lentes padrão sem tratamentos adicionais. Sujeitas a reflexos e cansaço visual.",
-      color: "bg-off-white/10"
-    },
-    {
-      name: "Antirreflexo",
-      desc: "Elimina reflexos indesejados, proporcionando visão nítida e estética superior.",
-      color: "bg-blue-400/20"
-    },
-    {
-      name: "Filtro Azul",
-      desc: "Protege seus olhos da luz nociva de telas digitais, reduzindo a fadiga ocular.",
-      color: "bg-indigo-600/30"
-    }
-  ];
-
-  return (
-    <section id="lentes" className="py-24 bg-matte-black overflow-hidden">
-      <div className="container mx-auto px-6">
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-16 items-center">
-          <motion.div
-            initial={{ opacity: 0, x: -30 }}
-            whileInView={{ opacity: 1, x: 0 }}
-            viewport={{ once: true }}
-          >
-            <span className="text-gold uppercase tracking-widest text-xs font-bold mb-4 block">Tecnologia Visual</span>
-            <h2 className="text-4xl md:text-5xl font-serif mb-8">A ciência por trás do <span className="italic text-gold">conforto</span></h2>
-            
-            <div className="space-y-6">
-              {lenses.map((lens, idx) => (
-                <div 
-                  key={idx}
-                  className={`p-6 border transition-all cursor-pointer ${
-                    activeLens === idx ? "border-gold bg-gold/5" : "border-off-white/10 hover:border-off-white/30"
-                  }`}
-                  onClick={() => setActiveLens(idx)}
-                >
-                  <h4 className={`text-lg font-serif mb-2 ${activeLens === idx ? "text-gold" : "text-off-white"}`}>
-                    {lens.name}
-                  </h4>
-                  <p className="text-sm text-off-white/60">{lens.desc}</p>
-                </div>
-              ))}
-            </div>
-          </motion.div>
-
-          <div className="relative h-[400px] md:h-[500px] flex items-center justify-center">
-            {/* Visual Simulator Representation */}
-            <div className="absolute inset-0 bg-[url('https://images.unsplash.com/photo-1497215728101-856f4ea42174?auto=format&fit=crop&q=80&w=1000')] bg-cover bg-center rounded-2xl opacity-40"></div>
-            
-            <motion.div 
-              key={activeLens}
-              initial={{ scale: 0.8, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              className={`relative w-64 h-64 md:w-80 md:h-80 rounded-full border-4 border-gold/30 backdrop-blur-[2px] flex items-center justify-center overflow-hidden shadow-2xl ${lenses[activeLens].color}`}
-            >
-              <div className="text-center p-8">
-                <Eye size={48} className="mx-auto mb-4 text-gold" />
-                <span className="text-xs uppercase tracking-widest font-bold">Simulação {lenses[activeLens].name}</span>
-              </div>
-              
-              {/* Lens Reflection Effect */}
-              <div className="absolute top-0 left-0 w-full h-full bg-gradient-to-br from-white/20 to-transparent pointer-events-none"></div>
-            </motion.div>
-          </div>
-        </div>
-      </div>
-    </section>
-  );
-};
-
-const Testimonials = () => {
-  const reviews = [
-    {
-      name: "Helena Souza",
-      role: "Designer de Interiores",
-      text: "O atendimento da Visionnaire é impecável. Encontrei uma armação que realmente combina com meu rosto e as lentes são as melhores que já usei.",
-      img: "https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&q=80&w=200"
-    },
-    {
-      name: "Ricardo Mendes",
-      role: "Empresário",
-      text: "Precisão no exame e rapidez na entrega. O laboratório próprio faz toda a diferença. Recomendo pela confiança e estilo.",
-      img: "https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?auto=format&fit=crop&q=80&w=200"
-    },
-    {
-      name: "Ana Beatriz",
-      role: "Arquiteta",
-      text: "A curadoria de marcas é fantástica. É difícil escolher apenas um par! A equipe é muito técnica e atenciosa.",
-      img: "https://images.unsplash.com/photo-1438761681033-6461ffad8d80?auto=format&fit=crop&q=80&w=200"
-    }
-  ];
-
-  return (
-    <section id="depoimentos" className="py-24 bg-off-white text-matte-black">
-      <div className="container mx-auto px-6">
-        <div className="text-center max-w-3xl mx-auto mb-16">
-          <span className="text-gold uppercase tracking-widest text-xs font-bold mb-4 block">Experiências Reais</span>
-          <h2 className="text-4xl md:text-5xl font-serif">O que nossos <span className="italic">clientes</span> dizem</h2>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
-          {reviews.map((rev, idx) => (
-            <motion.div 
-              key={idx}
-              initial={{ opacity: 0, y: 20 }}
-              whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true }}
-              transition={{ delay: idx * 0.1 }}
-              className="bg-white p-8 shadow-sm border border-matte-black/5 flex flex-col items-center text-center"
-            >
-              <div className="flex mb-4 text-gold">
-                {[...Array(5)].map((_, i) => <Star key={i} size={16} fill="currentColor" />)}
-              </div>
-              <p className="text-matte-black/70 italic mb-8 leading-relaxed">"{rev.text}"</p>
-              <img 
-                src={rev.img} 
-                alt={rev.name} 
-                className="w-16 h-16 rounded-full object-cover mb-4 border-2 border-gold"
-                referrerPolicy="no-referrer"
-              />
-              <h4 className="font-serif text-lg">{rev.name}</h4>
-              <span className="text-[10px] uppercase tracking-widest text-matte-black/40 font-bold">{rev.role}</span>
-            </motion.div>
-          ))}
-        </div>
-      </div>
-    </section>
-  );
-};
-
-const Footer = () => {
-  return (
-    <footer className="bg-matte-black pt-24 pb-12 border-t border-gold/10">
-      <div className="container mx-auto px-6">
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-12 mb-16">
-          <div className="lg:col-span-1">
-            <h2 className="text-2xl font-serif font-bold tracking-widest text-gold mb-6">VISIONNAIRE</h2>
-            <p className="text-sm text-off-white/50 leading-relaxed mb-8">
-              Redefinindo a experiência óptica com luxo, tecnologia e cuidado personalizado.
-            </p>
-            <div className="flex space-x-4">
-              <a href="#" className="text-gold hover:text-off-white transition-colors"><Instagram size={20} /></a>
-              <a href="#" className="text-gold hover:text-off-white transition-colors"><Facebook size={20} /></a>
-            </div>
-          </div>
-
-          <div>
-            <h4 className="text-xs uppercase tracking-[0.2em] font-bold text-gold mb-6">Localização</h4>
-            <div className="space-y-4 text-sm text-off-white/60">
-              <div className="flex items-start gap-3">
-                <MapPin size={18} className="text-gold shrink-0" />
-                <span>Av. das Américas, 5000 - Barra da Tijuca, Rio de Janeiro - RJ</span>
-              </div>
-              <div className="flex items-center gap-3">
-                <Phone size={18} className="text-gold shrink-0" />
-                <span>(21) 99999-9999</span>
-              </div>
-            </div>
-          </div>
-
-          <div>
-            <h4 className="text-xs uppercase tracking-[0.2em] font-bold text-gold mb-6">Horários</h4>
-            <div className="space-y-4 text-sm text-off-white/60">
-              <div className="flex items-start gap-3">
-                <Clock size={18} className="text-gold shrink-0" />
-                <div>
-                  <p>Segunda a Sexta: 09h às 20h</p>
-                  <p>Sábado: 09h às 18h</p>
-                  <p>Domingo: Fechado</p>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div>
-            <h4 className="text-xs uppercase tracking-[0.2em] font-bold text-gold mb-6">Newsletter</h4>
-            <p className="text-sm text-off-white/50 mb-4">Receba novidades e convites exclusivos.</p>
-            <div className="flex">
-              <input 
-                type="email" 
-                placeholder="Seu e-mail" 
-                className="bg-off-white/5 border border-off-white/10 px-4 py-2 text-sm w-full focus:outline-none focus:border-gold transition-colors"
-              />
-              <button className="bg-gold text-matte-black px-4 py-2 hover:bg-gold-light transition-colors">
-                <ChevronRight size={20} />
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Map Placeholder */}
-        <div className="w-full h-64 bg-off-white/5 border border-off-white/10 rounded-lg mb-12 flex items-center justify-center grayscale opacity-50">
-          <div className="text-center">
-            <MapPin size={32} className="mx-auto mb-2 text-gold" />
-            <span className="text-[10px] uppercase tracking-widest font-bold">Mapa Integrado</span>
-          </div>
-        </div>
-
-        <div className="border-t border-off-white/10 pt-8 flex flex-col md:flex-row justify-between items-center gap-4 text-[10px] uppercase tracking-widest text-off-white/30 font-bold">
-          <p>© 2024 Visionnaire Ótica. Todos os direitos reservados.</p>
-          <div className="flex gap-6">
-            <a href="#" className="hover:text-gold transition-colors">Privacidade</a>
-            <a href="#" className="hover:text-gold transition-colors">Termos</a>
-          </div>
-        </div>
-      </div>
-    </footer>
-  );
-};
-
-const WhatsAppButton = () => {
-  return (
-    <motion.a 
-      href="https://wa.me/5521999999999"
-      target="_blank"
-      rel="noopener noreferrer"
-      initial={{ scale: 0, opacity: 0 }}
-      animate={{ scale: 1, opacity: 1 }}
-      whileHover={{ scale: 1.1 }}
-      className="fixed bottom-8 right-8 z-50 bg-[#25D366] text-white p-4 rounded-full shadow-2xl flex items-center justify-center"
-    >
-      <MessageCircle size={32} fill="currentColor" />
-      <span className="absolute right-full mr-4 bg-white text-matte-black px-4 py-2 rounded-lg text-xs font-bold whitespace-nowrap shadow-xl opacity-0 hover:opacity-100 transition-opacity pointer-events-none">
-        Fale Conosco
-      </span>
-    </motion.a>
-  );
-};
-
-// --- Main App ---
-
 export default function App() {
   return (
-    <div className="min-h-screen selection:bg-gold selection:text-matte-black">
-      <Navbar />
-      <main>
-        <Hero />
-        <Differentials />
-        <Collections />
-        <LensSimulator />
-        <Testimonials />
+    <ErrorBoundary>
+      <AppContent />
+    </ErrorBoundary>
+  );
+}
+
+function AppContent() {
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [view, setView] = useState('home');
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [loginData, setLoginData] = useState({ username: '', password: '' });
+  const [loginError, setLoginError] = useState('');
+  const [isAuthReady, setIsAuthReady] = useState(false);
+
+  // Form states
+  const [newTx, setNewTx] = useState({
+    category: 'entrada' as Category,
+    description: '',
+    amount: '',
+    date: new Date().toISOString().split('T')[0],
+  });
+
+  // Connection Test
+  useEffect(() => {
+    async function testConnection() {
+      try {
+        await getDocFromServer(doc(db, 'test', 'connection'));
+      } catch (error) {
+        if (error instanceof Error && error.message.includes('the client is offline')) {
+          console.error("Please check your Firebase configuration. ");
+        }
+      }
+    }
+    testConnection();
+  }, []);
+
+  // Auth listener
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      if (fbUser) {
+        const savedUsername = localStorage.getItem('lumin_user');
+        if (savedUsername && USERS[savedUsername]) {
+          setUser(USERS[savedUsername]);
+        }
+      } else {
+        setUser(null);
+      }
+      setIsAuthReady(true);
+    });
+    return unsub;
+  }, []);
+
+  // Data fetching
+  useEffect(() => {
+    if (!user || !isAuthReady) return;
+
+    const q = query(collection(db, 'transactions'), orderBy('date', 'desc'));
+    const unsub = onSnapshot(q, (snapshot) => {
+      const txs = snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Transaction));
+      setTransactions(txs);
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'transactions');
+    });
+
+    return unsub;
+  }, [user, isAuthReady]);
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    console.log("Login attempt started...");
+    const u = loginData.username.toLowerCase();
+    const p = loginData.password;
+    
+    if (USERS[u] && USERS[u].pass === p) {
+      console.log(`User ${u} credentials valid. Attempting Firebase Auth...`);
+      try {
+        const authResult = await signInAnonymously(auth);
+        console.log("Firebase Auth success:", authResult.user.uid);
         
-        {/* Call to Action Section */}
-        <section id="agendar" className="py-24 bg-gold text-matte-black text-center relative overflow-hidden">
-          <div className="container mx-auto px-6 relative z-10">
-            <h2 className="text-4xl md:text-6xl font-serif mb-8">Pronto para ver o mundo com <span className="italic">mais clareza?</span></h2>
-            <p className="text-lg md:text-xl mb-12 max-w-2xl mx-auto opacity-80">
-              Agende seu exame de vista gratuito com nossos especialistas e descubra a armação perfeita para você.
-            </p>
-            <button className="bg-matte-black text-gold px-12 py-6 text-sm font-bold uppercase tracking-[0.2em] hover:scale-105 transition-transform shadow-2xl">
-              Agendar Agora no WhatsApp
+        const profile = USERS[u];
+        const userDocRef = doc(db, 'users', authResult.user.uid);
+        
+        console.log("Setting user profile in Firestore...");
+        await setDoc(userDocRef, {
+          display: profile.display,
+          role: profile.role,
+          avatarKey: profile.avatarKey,
+          email: `${u}@familia.com`,
+          lastLogin: Date.now()
+        });
+        
+        console.log("Profile set. Updating local state...");
+        localStorage.setItem('lumin_user', u);
+        setUser(profile); // Força atualização do estado local
+        setLoginError('');
+        console.log("Login complete.");
+      } catch (error: any) {
+        console.error("Login Error Details:", error);
+        if (error.code === 'auth/operation-not-allowed') {
+          setLoginError('O login anônimo não está ativado no Firebase Console.');
+        } else {
+          setLoginError(`Erro ao conectar: ${error.message || 'Verifique sua conexão'}`);
+        }
+      }
+    } else {
+      console.warn("Invalid credentials for user:", u);
+      setLoginError('Usuário ou senha incorretos');
+    }
+  };
+
+  const handleLogout = async () => {
+    await signOut(auth);
+    localStorage.removeItem('lumin_user');
+    setView('home');
+  };
+
+  const addTransaction = async () => {
+    if (!newTx.description || !newTx.amount || !auth.currentUser) {
+      console.warn("Missing data for transaction:", { desc: !!newTx.description, amt: !!newTx.amount, user: !!auth.currentUser });
+      return;
+    }
+    
+    // Limpa o valor para garantir que seja um número válido
+    const cleanAmount = newTx.amount.replace('R$ ', '').replace(/\./g, '').replace(',', '.');
+    const amount = parseFloat(cleanAmount);
+    
+    if (isNaN(amount)) {
+      console.error("Invalid amount parsed:", cleanAmount);
+      setLoginError("Valor inválido. Por favor, verifique o campo de valor.");
+      return;
+    }
+
+    const txData = {
+      category: newTx.category,
+      description: newTx.description,
+      amount: amount,
+      date: newTx.date,
+      isRecorrente: newTx.category === 'saida-fixa',
+      createdBy: auth.currentUser.uid,
+      createdAt: Date.now(),
+    };
+
+    console.log("Adding transaction:", txData);
+
+    try {
+      await addDoc(collection(db, 'transactions'), txData);
+      setNewTx({ ...newTx, description: '', amount: '' });
+      setView('home');
+    } catch (error: any) {
+      console.error("Firestore Create Error:", error);
+      handleFirestoreError(error, OperationType.CREATE, 'transactions');
+    }
+  };
+
+  const deleteTransaction = async (id: string) => {
+    try {
+      await deleteDoc(doc(db, 'transactions', id));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `transactions/${id}`);
+    }
+  };
+
+  // --- Computed ---
+  const filteredTxs = useMemo(() => {
+    const now = new Date();
+    return transactions.filter(t => {
+      const [y, m] = t.date.split('-').map(Number);
+      return y === now.getFullYear() && m === (now.getMonth() + 1);
+    });
+  }, [transactions]);
+
+  const totals = useMemo(() => {
+    const inc = filteredTxs.filter(t => t.category === 'entrada').reduce((a, b) => a + b.amount, 0);
+    const out = filteredTxs.filter(t => t.category !== 'entrada').reduce((a, b) => a + b.amount, 0);
+    return { inc, out, net: inc - out };
+  }, [filteredTxs]);
+
+  if (!user) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4 font-sans">
+        <motion.div 
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="w-full max-w-md bg-white rounded-3xl shadow-xl shadow-slate-200/50 border border-slate-100 p-8"
+        >
+          <div className="text-center mb-8">
+            <div className="w-16 h-16 bg-blue-600 rounded-2xl flex items-center justify-center mx-auto mb-4 shadow-lg shadow-blue-200">
+              <Wallet className="text-white w-8 h-8" />
+            </div>
+            <h1 className="text-3xl font-bold text-slate-900">Lumin Família</h1>
+            <p className="text-slate-500 mt-2">Controle financeiro para todos</p>
+          </div>
+
+          <form onSubmit={handleLogin} className="space-y-6">
+            <div>
+              <label className="block text-sm font-semibold text-slate-700 mb-2 uppercase tracking-wider">Usuário</label>
+              <input 
+                type="text" 
+                className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all"
+                value={loginData.username}
+                onChange={e => setLoginData({ ...loginData, username: e.target.value })}
+                placeholder="Ex: israel"
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-semibold text-slate-700 mb-2 uppercase tracking-wider">Senha</label>
+              <input 
+                type="password" 
+                className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all"
+                value={loginData.password}
+                onChange={e => setLoginData({ ...loginData, password: e.target.value })}
+                placeholder="••••••"
+              />
+            </div>
+            {loginError && <p className="text-red-500 text-sm text-center font-medium">{loginError}</p>}
+            <button 
+              type="submit"
+              className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-4 rounded-xl shadow-lg shadow-blue-200 transition-all active:scale-[0.98]"
+            >
+              Entrar no Painel
+            </button>
+          </form>
+
+          <div className="mt-8 text-center text-xs text-slate-400 uppercase tracking-widest">
+            Eco Mix • Sistema Seguro
+          </div>
+        </motion.div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50 flex font-sans text-slate-900">
+      {/* Sidebar */}
+      <aside className={cn(
+        "fixed inset-y-0 left-0 z-50 w-64 bg-white border-r border-slate-100 transform transition-transform duration-300 ease-in-out lg:translate-x-0 lg:static lg:inset-0",
+        isSidebarOpen ? "translate-x-0" : "-translate-x-full"
+      )}>
+        <div className="h-full flex flex-col">
+          <div className="p-6 border-b border-slate-50">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 bg-blue-600 rounded-xl flex items-center justify-center shadow-md shadow-blue-100">
+                <Wallet className="text-white w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="font-bold text-xl tracking-tight">Lumin</h2>
+                <p className="text-[10px] text-slate-400 uppercase tracking-widest font-bold">Família</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="p-4 border-b border-slate-50 flex items-center gap-3">
+            <div className="w-12 h-12 rounded-full bg-slate-100 border-2 border-blue-500 p-0.5">
+              <div className="w-full h-full rounded-full bg-white flex items-center justify-center text-blue-600 font-bold text-xl">
+                {user.display[0]}
+              </div>
+            </div>
+            <div>
+              <p className="font-bold text-sm">{user.display}</p>
+              <p className="text-xs text-slate-500">{user.role}</p>
+            </div>
+          </div>
+
+          <nav className="flex-1 p-4 space-y-2 overflow-y-auto">
+            <NavItem active={view === 'home'} onClick={() => { setView('home'); setIsSidebarOpen(false); }} icon={<LayoutDashboard size={20} />} label="Dashboard" />
+            <NavItem active={view === 'add'} onClick={() => { setView('add'); setIsSidebarOpen(false); }} icon={<PlusCircle size={20} />} label="Nova Transação" />
+            <NavItem active={view === 'cal'} onClick={() => { setView('cal'); setIsSidebarOpen(false); }} icon={<CalendarIcon size={20} />} label="Calendário" />
+            <NavItem active={view === 'reports'} onClick={() => { setView('reports'); setIsSidebarOpen(false); }} icon={<BarChart3 size={20} />} label="Relatórios" />
+          </nav>
+
+          <div className="p-4 border-t border-slate-50">
+            <button 
+              onClick={handleLogout}
+              className="w-full flex items-center gap-3 px-4 py-3 text-red-500 hover:bg-red-50 rounded-xl transition-colors font-medium text-sm"
+            >
+              <LogOut size={20} />
+              Sair da Conta
             </button>
           </div>
-          
-          {/* Decorative Elements */}
-          <div className="absolute top-0 left-0 w-64 h-64 border-matte-black/10 border-[40px] rounded-full -translate-x-1/2 -translate-y-1/2"></div>
-          <div className="absolute bottom-0 right-0 w-96 h-96 border-matte-black/10 border-[60px] rounded-full translate-x-1/3 translate-y-1/3"></div>
-        </section>
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <main className="flex-1 flex flex-col min-w-0 overflow-hidden">
+        <header className="h-16 bg-white border-b border-slate-100 flex items-center justify-between px-6 sticky top-0 z-40">
+          <div className="flex items-center gap-4">
+            <button onClick={() => setIsSidebarOpen(true)} className="lg:hidden p-2 hover:bg-slate-50 rounded-lg">
+              <Menu size={24} />
+            </button>
+            <h2 className="font-bold text-lg text-slate-800">
+              {view === 'home' && 'Dashboard'}
+              {view === 'add' && 'Nova Transação'}
+              {view === 'cal' && 'Calendário'}
+              {view === 'reports' && 'Relatórios'}
+            </h2>
+          </div>
+          <div className="text-sm font-medium text-slate-500">
+            {new Date().toLocaleDateString('pt-BR', { day: 'numeric', month: 'long', year: 'numeric' })}
+          </div>
+        </header>
+
+        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+          <AnimatePresence mode="wait">
+            {view === 'home' && (
+              <motion.div 
+                key="home"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+                className="space-y-6"
+              >
+                {/* Summary Cards */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                  <SummaryCard 
+                    label="Entradas" 
+                    value={totals.inc} 
+                    icon={<TrendingUp className="text-emerald-600" />} 
+                    color="emerald"
+                  />
+                  <SummaryCard 
+                    label="Saídas" 
+                    value={totals.out} 
+                    icon={<TrendingDown className="text-rose-600" />} 
+                    color="rose"
+                  />
+                  <SummaryCard 
+                    label="Saldo Líquido" 
+                    value={totals.net} 
+                    icon={<Wallet className="text-blue-600" />} 
+                    color="blue"
+                    isBalance
+                  />
+                </div>
+
+                {/* Parent Quick Actions */}
+                {user.role === 'Pai' && (
+                  <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
+                    <h3 className="font-bold text-slate-800 mb-4 flex items-center gap-2">
+                      <ShieldCheck className="text-blue-500" size={20} />
+                      Ações Rápidas de Pai
+                    </h3>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
+                      <QuickAction color="emerald" icon={<TrendingUp size={20} />} label="Novo Ganho" onClick={() => { setView('add'); setNewTx({ ...newTx, category: 'entrada' }); }} />
+                      <QuickAction color="rose" icon={<TrendingDown size={20} />} label="Nova Despesa" onClick={() => { setView('add'); setNewTx({ ...newTx, category: 'variavel' }); }} />
+                      <QuickAction color="blue" icon={<BarChart3 size={20} />} label="Ver Relatórios" onClick={() => setView('reports')} />
+                    </div>
+                  </div>
+                )}
+
+                {/* Recent Transactions */}
+                <div className="bg-white rounded-3xl border border-slate-100 shadow-sm overflow-hidden">
+                  <div className="p-6 border-b border-slate-50 flex items-center justify-between">
+                    <h3 className="font-bold text-slate-800">Transações Recentes</h3>
+                    <button onClick={() => setView('reports')} className="text-blue-600 text-sm font-bold hover:underline">Ver Tudo</button>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="bg-slate-50/50 text-[10px] uppercase tracking-widest font-bold text-slate-400">
+                          <th className="px-6 py-4">Data</th>
+                          <th className="px-6 py-4">Descrição</th>
+                          <th className="px-6 py-4">Categoria</th>
+                          <th className="px-6 py-4 text-right">Valor</th>
+                          <th className="px-6 py-4 text-center">Ações</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-50">
+                        {filteredTxs.length === 0 ? (
+                          <tr>
+                            <td colSpan={5} className="px-6 py-12 text-center text-slate-400">Nenhuma transação este mês.</td>
+                          </tr>
+                        ) : (
+                          filteredTxs.map(tx => (
+                            <tr key={tx.id} className="hover:bg-slate-50/50 transition-colors group">
+                              <td className="px-6 py-4 text-sm text-slate-500">{new Date(tx.date).toLocaleDateString('pt-BR')}</td>
+                              <td className="px-6 py-4 font-medium text-slate-800">{tx.description}</td>
+                              <td className="px-6 py-4">
+                                <span className={cn("px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider", CAT_CFG[tx.category].color)}>
+                                  {CAT_CFG[tx.category].label}
+                                </span>
+                              </td>
+                              <td className={cn("px-6 py-4 text-right font-mono font-bold", tx.category === 'entrada' ? "text-emerald-600" : "text-rose-600")}>
+                                {tx.category === 'entrada' ? '+' : '-'} R$ {tx.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                              </td>
+                              <td className="px-6 py-4 text-center">
+                                <button onClick={() => deleteTransaction(tx.id)} className="p-2 text-slate-300 hover:text-rose-500 transition-colors opacity-0 group-hover:opacity-100">
+                                  <Trash2 size={16} />
+                                </button>
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </motion.div>
+            )}
+
+            {view === 'add' && (
+              <motion.div 
+                key="add"
+                initial={{ opacity: 0, scale: 0.98 }}
+                animate={{ opacity: 1, scale: 1 }}
+                className="max-w-2xl mx-auto bg-white p-8 rounded-3xl border border-slate-100 shadow-sm"
+              >
+                <div className="space-y-6">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    <div className="space-y-2">
+                      <label className="text-xs font-bold text-slate-400 uppercase tracking-widest">Categoria</label>
+                      <select 
+                        className="w-full px-4 py-3 rounded-xl border border-slate-200 outline-none focus:ring-2 focus:ring-blue-500"
+                        value={newTx.category}
+                        onChange={e => setNewTx({ ...newTx, category: e.target.value as Category })}
+                      >
+                        <option value="entrada">Entrada / Ganho</option>
+                        <option value="saida-fixa">Saída Fixa</option>
+                        <option value="variavel">Despesa Variável</option>
+                      </select>
+                    </div>
+                    <div className="space-y-2">
+                      <label className="text-xs font-bold text-slate-400 uppercase tracking-widest">Data</label>
+                      <input 
+                        type="date" 
+                        className="w-full px-4 py-3 rounded-xl border border-slate-200 outline-none focus:ring-2 focus:ring-blue-500"
+                        value={newTx.date}
+                        onChange={e => setNewTx({ ...newTx, date: e.target.value })}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="text-xs font-bold text-slate-400 uppercase tracking-widest">Descrição</label>
+                    <input 
+                      type="text" 
+                      className="w-full px-4 py-3 rounded-xl border border-slate-200 outline-none focus:ring-2 focus:ring-blue-500"
+                      placeholder="Ex: Supermercado, Salário, Venda..."
+                      value={newTx.description}
+                      onChange={e => setNewTx({ ...newTx, description: e.target.value })}
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="text-xs font-bold text-slate-400 uppercase tracking-widest">Valor (R$)</label>
+                    <input 
+                      type="text" 
+                      className="w-full px-4 py-3 rounded-xl border border-slate-200 outline-none focus:ring-2 focus:ring-blue-500 font-mono text-lg"
+                      placeholder="R$ 0,00"
+                      value={newTx.amount}
+                      onChange={e => {
+                        const val = e.target.value.replace(/\D/g, '');
+                        if (!val) { setNewTx({ ...newTx, amount: '' }); return; }
+                        const num = (parseInt(val, 10) / 100).toFixed(2);
+                        setNewTx({ ...newTx, amount: 'R$ ' + parseFloat(num).toLocaleString('pt-BR', { minimumFractionDigits: 2 }) });
+                      }}
+                    />
+                  </div>
+
+                  <button 
+                    onClick={addTransaction}
+                    className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-4 rounded-xl shadow-lg shadow-blue-200 transition-all active:scale-[0.98] flex items-center justify-center gap-2"
+                  >
+                    <PlusCircle size={20} />
+                    Registrar Transação
+                  </button>
+                </div>
+              </motion.div>
+            )}
+
+            {/* Placeholder for other views */}
+            {['cal', 'reports'].includes(view) && (
+              <div className="flex flex-col items-center justify-center py-20 text-slate-400">
+                <div className="w-20 h-20 bg-slate-100 rounded-full flex items-center justify-center mb-4">
+                  <LayoutDashboard size={40} />
+                </div>
+                <p className="font-medium">Módulo em desenvolvimento</p>
+                <button onClick={() => setView('home')} className="mt-4 text-blue-600 font-bold hover:underline">Voltar ao Início</button>
+              </div>
+            )}
+          </AnimatePresence>
+        </div>
       </main>
-      <Footer />
-      <WhatsAppButton />
+
+      {/* Sidebar Overlay */}
+      {isSidebarOpen && (
+        <div 
+          className="fixed inset-0 bg-slate-900/20 backdrop-blur-sm z-40 lg:hidden"
+          onClick={() => setIsSidebarOpen(false)}
+        />
+      )}
     </div>
+  );
+}
+
+// --- Sub-components ---
+
+interface NavItemProps {
+  active: boolean;
+  icon: React.ReactNode;
+  label: string;
+  onClick: () => void;
+}
+
+function NavItem({ active, icon, label, onClick }: NavItemProps) {
+  return (
+    <button 
+      onClick={onClick}
+      className={cn(
+        "w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all font-medium text-sm",
+        active 
+          ? "bg-blue-600 text-white shadow-lg shadow-blue-100" 
+          : "text-slate-500 hover:bg-slate-50 hover:text-slate-900"
+      )}
+    >
+      {icon}
+      {label}
+    </button>
+  );
+}
+
+interface SummaryCardProps {
+  label: string;
+  value: number;
+  icon: React.ReactNode;
+  color: 'emerald' | 'rose' | 'blue';
+  isBalance?: boolean;
+}
+
+function SummaryCard({ label, value, icon, color, isBalance }: SummaryCardProps) {
+  const colorClasses: Record<string, string> = {
+    emerald: "bg-emerald-50 text-emerald-600",
+    rose: "bg-rose-50 text-rose-600",
+    blue: "bg-blue-50 text-blue-600",
+  };
+
+  return (
+    <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm hover:shadow-md transition-shadow">
+      <div className="flex items-center justify-between mb-4">
+        <div className={cn("p-3 rounded-2xl", colorClasses[color])}>
+          {icon}
+        </div>
+        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">{label}</span>
+      </div>
+      <div className={cn(
+        "text-2xl font-mono font-bold",
+        isBalance ? (value >= 0 ? "text-emerald-600" : "text-rose-600") : "text-slate-900"
+      )}>
+        R$ {value.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+      </div>
+    </div>
+  );
+}
+
+interface QuickActionProps {
+  color: 'blue' | 'emerald' | 'rose' | 'amber';
+  icon: React.ReactNode;
+  label: string;
+  onClick: () => void;
+}
+
+function QuickAction({ color, icon, label, onClick }: QuickActionProps) {
+  const colors: Record<string, string> = {
+    blue: "bg-blue-50 text-blue-600 hover:bg-blue-100",
+    emerald: "bg-emerald-50 text-emerald-600 hover:bg-emerald-100",
+    rose: "bg-rose-50 text-rose-600 hover:bg-rose-100",
+    amber: "bg-amber-50 text-amber-600 hover:bg-amber-100",
+  };
+
+  return (
+    <button 
+      onClick={onClick}
+      className={cn("flex flex-col items-center gap-2 p-4 rounded-2xl transition-all active:scale-95", colors[color])}
+    >
+      {icon}
+      <span className="text-[10px] font-bold uppercase tracking-wider">{label}</span>
+    </button>
   );
 }

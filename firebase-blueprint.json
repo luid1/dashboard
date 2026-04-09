@@ -5,7 +5,7 @@
       "description": "Financial transaction record",
       "type": "object",
       "properties": {
-        "category": { "type": "string", "enum": ["entrada", "saida-fixa", "funcionario", "variavel", "mesada"] },
+        "category": { "type": "string", "enum": ["entrada", "saida-fixa", "variavel"] },
         "description": { "type": "string" },
         "amount": { "type": "number" },
         "date": { "type": "string", "format": "date" },
@@ -62,14 +62,6 @@
     "/transactions/{transactionId}": {
       "schema": "Transaction",
       "description": "Collection of financial transactions"
-    },
-    "/tasks/{taskId}": {
-      "schema": "Task",
-      "description": "Collection of family tasks"
-    },
-    "/goals/{goalId}": {
-      "schema": "Goal",
-      "description": "Collection of family goals"
     },
     "/users/{userId}": {
       "schema": "User",
